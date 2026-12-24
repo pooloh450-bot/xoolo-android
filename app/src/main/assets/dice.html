@@ -1,0 +1,136 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{margin:0}html,body{height:100%;overflow:hidden;background:transparent}canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s}</style></head><body><canvas id="dice"></canvas><script>
+/* Two dice, ray traced live on the phone. His is always the gold one, hers the rose one.
+   Five designs: crystal, gold, onyx, pearl and stardust.
+   While they move they are drawn quickly; the moment they stop, one perfect still is drawn and then nothing at all. */
+const Dice = (() => {
+  const FS = `#version 300 es
+precision highp float; precision highp int; out vec4 o; uniform vec2 R; uniform float T; uniform mat3 M0,M1; uniform vec3 P0,P1; uniform vec4 L; uniform vec2 TL; uniform float Z; uniform int K,N;
+const float RB=.27, S0=.90, S1=.90, FL=-1.0;
+float box(vec3 p){ vec3 q=abs(p)-(1.-RB); return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-RB; }
+vec3 nor(vec3 p){ vec3 q=max(abs(p)-(1.-RB),0.); float m=max(q.x,max(q.y,q.z)); if(m<=0.){ vec3 a=abs(p); q=vec3(step(a.yzx,a)*step(a.zxy,a)); } return normalize(q*sign(p)); }
+float soft(vec2 d,vec2 h,float e){ vec2 q=smoothstep(h+e,h-e,abs(d)); return q.x*q.y; }
+// the studio: his gold softbox on the left, hers in rose on the right, a soft tube above. b = how blurred the reflection is
+vec3 env(vec3 d,float b){
+  vec3 c=vec3(.010,.005,.016)*(1.+d.y*.6);
+  if(d.x<-.05){ vec2 q=vec2(d.z,d.y)/-d.x; c+=vec3(1.,.56,.20)*3.1*soft(q-vec2(.25+TL.x*.3,.42+TL.y*.3),vec2(.42,.62),b); }
+  if(d.x> .05){ vec2 q=vec2(d.z,d.y)/ d.x; c+=vec3(1.,.17,.42)*3.0*soft(q-vec2(.25-TL.x*.3,.42+TL.y*.3),vec2(.42,.62),b); }
+  if(d.y> .05){ vec2 q=d.xz/d.y; q-=vec2(TL.x*.5,.55); c+=vec3(1.,.80,.74)*2.1*exp(-q.x*q.x*2.6)*smoothstep(.13+b*.8,.03,abs(q.y)); }
+  if(d.z<-.05){ vec2 q=d.xy/-d.z; c+=vec3(.36,.20,.95)*.42*soft(q-vec2(0.,.9),vec2(1.6,.12),.05+b); }
+  return c; }
+// pips: 1..6 on the faces, opposite sides add up to 7
+float pips(vec3 p,out vec2 g){ vec3 a=abs(p); vec2 q; int n; if(a.y>a.x&&a.y>a.z){ q=p.xz; n=p.y>0.?1:6; } else if(a.z>a.x){ q=p.xy; n=p.z>0.?2:5; } else { q=p.zy; n=p.x>0.?3:4; }
+  float r=.135, m=9.; vec2 b=vec2(0.); const float s=.47;
+  if((n&1)==1){ float d=length(q); if(d<m){ m=d; b=q; } }
+  if(n>1){ vec2 e=q.x+q.y>0.?q-vec2(s):q+vec2(s); float d=length(e); if(d<m){ m=d; b=e; } }
+  if(n>3){ vec2 e=q.x-q.y>0.?q-vec2(s,-s):q-vec2(-s,s); float d=length(e); if(d<m){ m=d; b=e; } }
+  if(n==6){ vec2 e=q.x>0.?q-vec2(s,0.):q-vec2(-s,0.); float d=length(e); if(d<m){ m=d; b=e; } }
+  g=b/r; return m-r; }
+vec3 across(vec3 p,vec2 g){ vec3 a=abs(p); return (a.y>a.x&&a.y>a.z)?vec3(g.x,0.,g.y):(a.z>a.x)?vec3(g.x,g.y,0.):vec3(0.,g.y,g.x); }
+vec3 metal(vec3 p,vec3 n,vec3 rd,vec2 g,vec3 col,mat3 M){ vec3 m=normalize(n*.72+across(p,g)*.85); vec3 r=M*reflect(rd,m), w=M*m; return col*(env(r,.05)+.055+.34*pow(max(dot(w,normalize(vec3(-.35,.85,.45))),0.),2.))+col*.30*pow(max(1.-dot(-rd,m),0.),3.); }
+float march(vec3 ro,vec3 rd,float px,out float t){ float b=dot(ro,rd),c=dot(ro,ro)-2.90; float h=b*b-c; t=1e9; if(h<0.) return 0.; h=sqrt(h); float x=max(-b-h,0.),e=-b+h,m=1e9; for(int i=0;i<38;i++){ float d=box(ro+rd*x); if(d<.0012){ t=x; return 1.; } if(d<m){ m=d; t=x; } x+=d; if(x>e) break; } float v=1.-smoothstep(0.,px*1.5*t,m); if(v<=0.) t=1e9; return v; }
+float inside(vec3 ro,vec3 rd){ float t=.02; for(int i=0;i<22;i++){ float d=-box(ro+rd*t); if(d<.0015) break; t+=max(d,.002); } return t; }
+float hs(vec3 p){ p=fract(p*.3183099+.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float ns(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(mix(hs(i),hs(i+vec3(1,0,0)),f.x),mix(hs(i+vec3(0,1,0)),hs(i+vec3(1,1,0)),f.x),f.y),mix(mix(hs(i+vec3(0,0,1)),hs(i+vec3(1,0,1)),f.x),mix(hs(i+vec3(0,1,1)),hs(i+vec3(1,1,1)),f.x),f.y),f.z); }
+// crystal: the light caught in the middle, brightest where the ray passes closest
+vec3 core(vec3 ro,vec3 rd,float len,vec3 lo,vec3 hi,float k){ float b=clamp(-dot(ro,rd),0.,len); vec3 c=ro+rd*b; float d=dot(c,c); float w=.5+.5*sin(c.x*5.+T*1.1+sin(c.y*4.-T*.7)*1.6)*sin(c.z*4.+T*.5); float g=exp(-d*7.6)*(.85+.3*w), h=exp(-d*26.); return (lo*g*1.55+hi*h*1.9)*k; }
+// stardust: a small night sky inside dark glass
+vec3 stars(vec3 ro,vec3 rd,float len,vec3 lo,vec3 hi,float k){ vec3 c=vec3(0.); const int S=9; for(int i=0;i<S;i++){ vec3 p=ro+rd*len*(float(i)+.5)/float(S), a=floor(p*3.1); vec3 j=vec3(hs(a+3.1),hs(a+7.7),hs(a+11.3)); if(j.x<.72) continue; vec3 q=(a+.2+.6*vec3(hs(a+1.7),hs(a+5.3),hs(a+9.1)))/3.1-ro; float d=length(cross(q,rd)); float s=.009+.022*j.y*j.y*j.y, tw=.7+.3*sin(T*1.6+j.z*40.); c+=mix(hi,vec3(1.,.95,.9),j.z*.6)*(exp(-d*d/(s*s))*2.6+exp(-d/.035)*.16)*tw; }
+  float b=clamp(-dot(ro,rd),0.,len); vec3 m=ro+rd*b; float d=length(m*vec3(1.,1.5,1.)); float n=ns(m*2.2+1.7+ns(m*3.1)*.9)*.55+ns(m*4.6)*.28+ns(m*9.)*.17; c+=((lo*.8+hi*.2)*exp(-d*d*2.4)*(.10+1.5*n*n*n)+hi*exp(-d*d*9.)*.42*n+vec3(.30,.16,.85)*exp(-d*d*1.4)*.13*n)*1.15; return c*k; }
+vec3 glass(vec3 ro,vec3 rd,vec3 lo,vec3 hi,vec3 met,float k,mat3 M){
+  vec3 n=nor(ro); vec2 g; float p=pips(ro,g); float f=.035+.965*pow(1.-max(dot(-rd,n),0.),5.);
+  if(p<0.) return mix(metal(ro,n,rd,g,met,M),vec3(0.),smoothstep(-.022,0.,p)*.6);
+  bool st=K==4; vec3 c=env(M*reflect(rd,n),.05)*f; vec3 d=refract(rd,n,1./1.44), at=vec3(1.), q=ro; float w=1.-f;
+  for(int i=0;i<3;i++){ float t=inside(q,d); if(st){ if(i<2) c+=w*at*stars(q,d,t,lo,hi,k); } else c+=w*at*core(q,d,t,lo,hi,k); at*=exp(-t*(st?vec3(.30,.34,.26):vec3(.10,.24,.18))); q+=d*t; vec3 m=-nor(q); vec2 h; float z=pips(q,h);
+    if(z<0.){ c+=w*at*met*(.035+.10*k*max(dot(normalize(q),d),0.)); return c; }
+    float F=.035+.965*pow(1.-max(dot(-d,m),0.),5.); vec3 e=refract(d,m,1.44); if(dot(e,e)>.001){ c+=w*at*env(M*e,.05)*(1.-F)*.95; w*=F; if(w<.03) break; } d=reflect(d,m); q+=d*.012; }
+  return c; }
+// the solid ones: polished gold, black onyx with veins of light, warm pearl
+vec3 solid(vec3 ro,vec3 rd,vec3 lo,vec3 hi,vec3 met,float k,mat3 M,float side){
+  vec3 n=nor(ro); vec2 g; float p=pips(ro,g); vec3 nb=normalize(n+ro*.13), W=M*nb, V=M*rd, r=reflect(V,W); float ct=max(dot(-V,W),0.), f=pow(1.-ct,5.), edge=smoothstep(0.,.030,p);
+  vec3 lg=normalize(vec3(-.82,.52,.35)), lr=normalize(vec3(.82,.50,.35)), lt=normalize(vec3(.05,.95,.25)); vec3 c;
+  if(K==1){ vec3 F=side<.5?vec3(1.,.50,.115):vec3(1.,.31,.33); vec3 e=env(r,.10)*.80+env(r,.70)*.62; float pn=smoothstep(-.35,.55,sin(r.y*5.2+r.x*2.4+r.z*1.1+.4)), hz=exp(-pow((r.y+.16)*5.,2.)); vec3 sk=vec3(1.,.88,.76)*(.012+.66*pn*smoothstep(-.35,.9,r.y)+.46*hz*smoothstep(-.6,.8,r.z)); c=F*(e*1.25+sk+.030)+vec3(1.,.9,.8)*f*env(r,.05)*.6; c*=.90+.20*k;
+    if(p<0.){ vec3 m=normalize(n*.9-across(ro,g)*.75), rr=reflect(V,M*m); c=vec3(.008,.004,.006)+env(rr,.12)*(.05+.5*pow(1.-max(dot(-rd,m),0.),4.)); c+=F*.55*smoothstep(-.030,-.004,p)*(env(rr,.3)*.8+.12); } else c*=.55+.45*edge; return c; }
+  if(K==2){ vec3 q=ro*1.35+(side<.5?0.:7.3); float a=ns(q*1.3+2.*ns(q*.9)), b=ns(q*2.7+3.1*a); float v=pow(1.-abs(2.*a-1.),16.)*.95+pow(1.-abs(2.*b-1.),26.)*.45; float dl=.30*max(dot(W,lt),0.)+.35*max(dot(W,lg),0.)+.35*max(dot(W,lr),0.)+.10; c=vec3(.0075,.0050,.0090)*(1.+dl)+(lo*.55+hi*.45)*v*(.10+.55*dl+.20*k); c+=env(r,.035)*(.045+.95*f);
+    if(p<0.) return mix(metal(ro,n,rd,g,met,M),vec3(0.),smoothstep(-.022,0.,p)*.6); return c*(.5+.5*edge); }
+  vec3 bs=side<.5?vec3(.93,.84,.70):vec3(.95,.78,.78); vec3 dl=vec3(1.,.62,.28)*pow(.5+.5*dot(W,lg),2.)*.62+vec3(1.,.36,.52)*pow(.5+.5*dot(W,lr),2.)*.56+vec3(1.,.92,.88)*pow(.5+.5*dot(W,lt),2.)*.60+vec3(.05,.03,.06); float sw=ns(ro*2.1+ns(ro*3.3)*1.4); vec3 ir=.5+.5*cos(6.283*(ct*1.15+sw*.55+vec3(.02,.36,.68)));
+  c=bs*dl*(.86+.16*sw)*mix(vec3(1.),.72+.56*ir,.42); c+=hi*.10*pow(1.-ct,2.)*k; c+=env(r,.05)*(.05+.90*f)+ir*.07*pow(1.-ct,1.5);
+  if(p<0.) return mix(metal(ro,n,rd,g,met,M),vec3(0.),smoothstep(-.022,0.,p)*.6); return c*(.62+.38*edge); }
+vec3 shade(vec3 ro,vec3 rd,vec3 lo,vec3 hi,vec3 met,float k,mat3 M,float side){ return (K==0||K==4)?glass(ro,rd,lo,hi,met,k,M):solid(ro,rd,lo,hi,met,k,M,side); }
+vec4 pix(vec2 fc){
+  vec2 u=(fc-.5*R)/R.y; vec3 ro=vec3(TL.x*.6,6.4+TL.y*.5,10.8), ta=vec3(0.,.02,0.); vec3 f=normalize(ta-ro),r=normalize(cross(f,vec3(0,1,0))),q=cross(r,f); vec3 rd=normalize(f*Z+r*u.x+q*(u.y-L.z));
+  vec3 g0=vec3(1.,.27,.012),h0=vec3(1.,.74,.30),g1=vec3(1.,.020,.150),h1=vec3(1.,.52,.70); vec3 m0=vec3(1.40,.74,.22),m1=vec3(1.32,.52,.64);
+  float t,px=1./(Z*R.y); vec3 a=(ro-P0)*M0/S0,b=rd*M0,c1=(ro-P1)*M1/S1,d1=rd*M1; float v0=march(a,b,px,t),w0=t,t0=t*S0; float v1=march(c1,d1,px,t),w1=t,t1=t*S1;
+  float al=0.; vec3 c=vec3(0.); bool near0=t0<t1; float vn=near0?v0:v1, vf=near0?v1:v0;
+  if(vn<1.&&vf<1.){ float tf=(FL-ro.y)/rd.y; // the table: only the pools of light and the soft shadows on it
+    if(tf>0.){ vec3 p=ro+rd*tf; float fade=exp(-length(p.xz)*.17)*smoothstep(0.,.26,fc.y/R.y), gl=(K==0||K==4)?1.:.42;
+      vec2 e0=p.xz-P0.xz,e1=p.xz-P1.xz; float y0=P0.y-FL,y1=P1.y-FL; float i0=L.x*y0/pow(dot(e0,e0)+y0*y0,1.5),i1=L.y*y1/pow(dot(e1,e1)+y1*y1,1.5);
+      float s0=1.-.80*exp(-dot(e0,e0)*1.1/(.6+y0*y0*.5)), s1=1.-.80*exp(-dot(e1,e1)*1.5/(.5+y1*y1*.5));
+      c+=(g0*vec3(1.,1.15,1.)*i0*.36*mix(s0,1.,.25)+g1*i1*.36*mix(s1,1.,.25))*fade*gl;
+      vec3 l0=(p-P0)*M0/S0,l1=(p-P1)*M1/S1; float dk=mix(1.,0.,exp(-max(box(l0),0.)*3.6)*smoothstep(1.7,.9,y0))*mix(1.,0.,exp(-max(box(l1),0.)*3.6)*smoothstep(1.7,.9,y1)); c*=.35+.65*dk; al=(1.-dk)*.78*fade; } }
+  if(vf>0.&&vn<1.){ vec3 e=near0?shade(c1+d1*w1,d1,g1,h1,m1,L.y,M1,1.):shade(a+b*w0,b,g0,h0,m0,L.x,M0,0.); c=mix(c,e,vf); al=mix(al,1.,vf); }
+  if(vn>0.){ vec3 e=near0?shade(a+b*w0,b,g0,h0,m0,L.x,M0,0.):shade(c1+d1*w1,d1,g1,h1,m1,L.y,M1,1.); c=mix(c,e,vn); al=mix(al,1.,vn); }
+  c+=vec3(1.,.70,.62)*L.w*al;
+  float m=max(c.r,max(c.g,c.b)); vec3 tn=c*((1.-exp(-m*1.25))/max(m,1e-4)), fl=1.-exp(-c*1.25); c=mix(tn,fl,.45+.35*smoothstep(1.,4.,m)); c=pow(max(c,0.),vec3(.4545)); c=mix(c,c*c*(3.-2.*c),.32); return vec4(c,al); }
+void main(){ vec4 s=vec4(0.); for(int i=0;i<4;i++){ if(i>=N) break; vec2 j=i==0?vec2(-.375,-.125):i==1?vec2(.125,-.375):i==2?vec2(.375,.125):vec2(-.125,.375); if(N==1) j=vec2(0.); s+=pix(gl_FragCoord.xy+j); } s/=float(N);
+  s.rgb+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5)*.010; o=vec4(max(s.rgb,0.),s.a); }`;
+  const VS = `#version 300 es
+void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(p*2.-1.,0.,1.); }`;
+  // rotations as 3x3 matrices (columns)
+  const mul = (a, b) => { const r = new Float32Array(9); for (let c = 0; c < 3; c++) for (let i = 0; i < 3; i++) r[c * 3 + i] = a[i] * b[c * 3] + a[3 + i] * b[c * 3 + 1] + a[6 + i] * b[c * 3 + 2]; return r; };
+  const rot = (x, y, z, a) => { const l = Math.hypot(x, y, z) || 1; x /= l; y /= l; z /= l; const c = Math.cos(a), s = Math.sin(a), t = 1 - c; return new Float32Array([t * x * x + c, t * x * y + s * z, t * x * z - s * y, t * x * y - s * z, t * y * y + c, t * y * z + s * x, t * x * z + s * y, t * y * z - s * x, t * z * z + c]); };
+  const H = Math.PI / 2, UP = { 1: rot(1, 0, 0, 0), 6: rot(1, 0, 0, Math.PI), 2: rot(1, 0, 0, -H), 5: rot(1, 0, 0, H), 3: rot(0, 0, 1, H), 4: rot(0, 0, 1, -H) }; // turns that bring each number to the top
+  // between two turns, the short way round
+  const quat = m => { const T = m[0] + m[4] + m[8]; let s; if (T > 0) { s = Math.sqrt(T + 1) * 2; return [s / 4, (m[5] - m[7]) / s, (m[6] - m[2]) / s, (m[1] - m[3]) / s]; } if (m[0] > m[4] && m[0] > m[8]) { s = Math.sqrt(1 + m[0] - m[4] - m[8]) * 2; return [(m[5] - m[7]) / s, s / 4, (m[1] + m[3]) / s, (m[6] + m[2]) / s]; } if (m[4] > m[8]) { s = Math.sqrt(1 + m[4] - m[0] - m[8]) * 2; return [(m[6] - m[2]) / s, (m[1] + m[3]) / s, s / 4, (m[5] + m[7]) / s]; } s = Math.sqrt(1 + m[8] - m[0] - m[4]) * 2; return [(m[1] - m[3]) / s, (m[6] + m[2]) / s, (m[5] + m[7]) / s, s / 4]; };
+  const blend = (A, B, t) => { const a = quat(A), b = quat(B), g = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1, r = a.map((v, i) => v * (1 - t) + b[i] * g * t), l = Math.hypot(...r) || 1, [w, x, y, z] = r.map(v => v / l); return new Float32Array([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x), 2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]); };
+  const NAMES = ['Crystal', 'Gold', 'Onyx', 'Pearl', 'Stardust'];
+
+  function create(cv, cb = {}) {
+    const gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, preserveDrawingBuffer: true }); if (!gl) return null;
+    const p = gl.createProgram(); for (const [k, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) { const o = gl.createShader(k); gl.shaderSource(o, s); gl.compileShader(o); if (window.__TEST && !gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); } gl.linkProgram(p);
+    const par = gl.getExtension('KHR_parallel_shader_compile'), ready = () => !par || gl.getProgramParameter(p, par.COMPLETION_STATUS_KHR);
+    const U = {}, u = n => U[n] || (U[n] = gl.getUniformLocation(p, n)); gl.bindVertexArray(gl.createVertexArray());
+    const RX = 1.78, SZ = .90, Y0 = SZ - 1, D = [{ n: 5, yaw: .62, a0: Math.PI }, { n: 2, yaw: -.52, a0: 0 }], light = [1, 1], goal = [1, 1], tilt = [0, 0]; let time = 0, roll = null, flip = null, style = 0, flare = 0, still = false;
+    const base = d => mul(rot(0, 1, 0, d.yaw), UP[d.n]), home = d => [Math.cos(d.a0) * RX, Y0, 0]; for (const d of D) { d.end = base(d); d.R = d.end; d.p = home(d); }
+    const io = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, HOP = [[0, .74, 1.02], [.74, .90, .22], [.90, 1, .05]];
+    /* a roll: they lift, dance once around each other tumbling, and land where they belong. They never leave the picture. */
+    function go(a, b) { if (roll || flip) return false; const vals = [a || 1 + (Math.random() * 6 | 0), b || 1 + (Math.random() * 6 | 0)]; roll = { t: 0, vals, hit: 0 }; still = false; D.forEach((d, i) => { d.from = d.R; d.n = vals[i]; d.yaw = (i ? -.52 : .62) + (Math.random() - .5) * .5; d.end = base(d); d.ax = [.5 + Math.random() * .5, (Math.random() - .5) * .9, i ? -.9 : .9]; d.turn = Math.PI * 2 * (Math.random() < .5 ? 2 : 3); }); return vals; }
+    function wear(k) { if (k === (flip ? flip.k : style) || roll) return; if (flip) style = flip.k; flip = { t: 0, k, done: false }; still = false; }
+    // moves everything on; true while there is something new to draw
+    function step(dt) {
+      time += dt; for (let i = 0; i < 2; i++) light[i] += (goal[i] - light[i]) * (1 - Math.exp(-dt * 4)); flare = Math.max(0, flare - dt * 3.2);
+      if (roll) { roll.t = Math.min(1, roll.t + dt / 1.55); const x = roll.t, o = io(Math.min(1, x / .94)), e = 1 - Math.pow(1 - Math.min(1, x / .97), 2.1), b = Math.sin(Math.PI * o), rad = RX * (1 - .20 * b); let y = 0; for (const h of HOP) if (x >= h[0] && x < h[1]) { const q = (x - h[0]) / (h[1] - h[0]); y = 4 * q * (1 - q) * h[2]; }
+        HOP.forEach((h, i) => { if (x >= h[1] && roll.hit === i) { roll.hit++; cb.hit && cb.hit([.9, .38, .16][i]); } });
+        D.forEach(d => { const a = d.a0 + Math.PI * 2 * o, tip = .22 * SZ * Math.abs(Math.sin(d.turn * (1 - e))) * (1 - x); d.p = [Math.cos(a) * rad, Y0 + y + tip, Math.sin(a) * 1.18 * (1 - .15 * b)]; d.R = mul(rot(d.ax[0], d.ax[1], d.ax[2], d.turn * (1 - e)), d.end); if (x < .14) d.R = blend(d.from, d.R, x / .14); });
+        if (x >= 1) { const v = roll.vals; roll = null; for (const d of D) { d.R = d.end; d.p = home(d); } cb.done && cb.done(v); } return true; }
+      if (flip) { flip.t = Math.min(1, flip.t + dt / .74); const x = flip.t, y = 4 * x * (1 - x) * .62, e = io(x); if (x > .5 && !flip.done) { flip.done = true; style = flip.k; flare = .55; } D.forEach((d, i) => { d.p = home(d); d.p[1] += y; d.R = mul(rot(i ? -.25 : .25, 1, 0, (i ? -1 : 1) * Math.PI * 2 * e), d.end); }); if (x >= 1) { flip = null; for (const d of D) d.R = d.end; cb.hit && cb.hit(.3); } return true; }
+      const ch = Math.abs(goal[0] - light[0]) + Math.abs(goal[1] - light[1]) > .01 || flare > 0; if (ch) still = false; return ch;
+    }
+    function draw(w, h, dpr, n = 1, up = 0) {
+      const W = Math.round(w * dpr), Hh = Math.round(h * dpr); if (!W || !Hh) return; if (cv.width !== W || cv.height !== Hh) { cv.width = W; cv.height = Hh; }
+      gl.viewport(0, 0, W, Hh); gl.useProgram(p); gl.uniform2f(u('R'), W, Hh); gl.uniform1f(u('T'), time); D.forEach((d, i) => { gl.uniformMatrix3fv(u('M' + i), false, d.R); gl.uniform3fv(u('P' + i), d.p); }); gl.uniform4f(u('L'), light[0], light[1], up, flare); gl.uniform2f(u('TL'), tilt[0], tilt[1]); gl.uniform1i(u('K'), style); gl.uniform1i(u('N'), n); gl.uniform1f(u('Z'), 1.90 * Math.min(1, W / Hh * 1.10)); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    // moving: light and quick. At rest: one perfect picture, then nothing more to do
+    function show(w, h, dpr, moving, q = 1) { if (moving) { still = false; draw(w, h, Math.min(dpr, 1.75) * q); return true; } if (still && cv.width === Math.round(w * dpr)) return false; draw(w, h, dpr, 4); still = true; return true; }
+    return { go, wear, step, draw, show, ready, goal, light, tilt, get style() { return flip ? flip.k : style; }, set style(k) { style = k; still = false; }, get rolling() { return !!roll; }, get moving() { return !!(roll || flip); } };
+  }
+  return { create, NAMES };
+})();
+
+/* The two dice on the Games page. The app says roll or which design; this page draws them and then rests. */
+(() => {
+  const cv = document.querySelector('#dice'), N = window.Xo || {}, say = (k, v = '') => { try { N.say(k, String(v)); } catch { } };
+  const D = Dice.create(cv, { hit: v => say('hit', v), done: v => say('sum', v[0] + v[1]) }); if (!D) { say('nodice'); return; }
+  let last = 0, on = false, shown = true, q = 1, bad = 0, until = 0;
+  const wake = (s = .3) => { until = Math.max(until, performance.now() + s * 1000); if (on || !shown) return; on = true; last = performance.now(); requestAnimationFrame(frame); };
+  const next = () => requestAnimationFrame(frame);
+  function frame(t) {
+    if (!shown) { on = false; return; } const dt = Math.min(.05, Math.max(.001, (t - last) / 1000)); last = t;
+    if (!D.ready()) return next(); const w = innerWidth, h = innerHeight; if (!w || !h) return next();
+    if (D.moving && dt > .024) { if (++bad > 12 && q > .6) { q = Math.max(.6, q * .84); bad = 0; } } else bad = Math.max(0, bad - 1);
+    const mv = D.step(dt), drew = D.show(w, h, Math.min(devicePixelRatio || 1, 3), mv, q); if (drew) cv.style.opacity = 1;
+    if (mv || drew || t < until) next(); else on = false;
+  }
+  window.D = { roll() { if (!D.rolling) { D.go(); wake(); } }, wear(k, now) { if (now) D.style = k; else D.wear(k); wake(); }, her(b) { D.goal[1] = b ? 1 : .10; wake(); }, show(b) { shown = b; if (b) wake(); }, get on() { return on; }, d: D };
+  addEventListener('resize', () => wake()); say('dice'); wake(1);
+})();
+</script></body></html>

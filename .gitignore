@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+# Never commit these: they belong to you only
+app/google-services.json
+*.jks
+*.keystore
+keystore.properties
