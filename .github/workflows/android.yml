@@ -1,0 +1,99 @@
+name: Build Android app
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub's Ubuntu runners already include the Android SDK (ANDROID_HOME is set); Gradle fetches anything missing.
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      # Optional: notifications. Add a repository secret GOOGLE_SERVICES_JSON (the whole file's text).
+      # Each app is read from it by its own package name; an app that isn't registered in Firebase builds without notifications.
+      - name: Firebase config (optional)
+        env:
+          GSJ: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GSJ" ]; then echo "Firebase: off (no secret)"; exit 0; fi
+          printf '%s' "$GSJ" > app/google-services.json
+          for p in app.xoolo.arcade.debug app.xoolo.appkena.debug; do
+            if grep -q "\"$p\"" app/google-services.json; then echo "Firebase: on for $p"; else echo "::warning::Firebase has no Android app for $p yet: that app builds without notifications."; fi
+          done
+
+      # Your permanent signing key (secret XOOLO_KEYSTORE_B64 + XOOLO_KEYSTORE_PASSWORD, made once in Termux with setup-updates.sh).
+      # With it, every new version installs over the old one. It's written to the runner only for this build, then deleted.
+      - name: Signing key
+        env:
+          KS: ${{ secrets.XOOLO_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then printf '%s' "$KS" | base64 -d > app/xoolo.jks; echo "Signing: permanent key"; else echo "::warning::No XOOLO_KEYSTORE_B64 secret: this build uses a throwaway key (you'd have to uninstall to update). Run setup-updates.sh once."; fi
+
+      # Only Xoolo🔥 is built here. Appkena has its own project and repo (appkena-android) since 22 Dec 2026.
+      # Optional repository variables if the sites move: XOOLO_BASE_URL, APPKENA_BASE_URL.
+      - name: Build both apps
+        env:
+          BASE: ${{ vars.XOOLO_BASE_URL }}
+          BASE2: ${{ vars.APPKENA_BASE_URL }}
+          KSP: ${{ secrets.XOOLO_KEYSTORE_PASSWORD }}
+        run: |
+          EXTRA="-PXOOLO_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))"
+          if [ -n "$BASE" ]; then EXTRA="$EXTRA -PXOOLO_BASE_URL=$BASE"; fi
+          if [ -n "$BASE2" ]; then EXTRA="$EXTRA -PAPPKENA_BASE_URL=$BASE2"; fi
+          if [ -f app/xoolo.jks ]; then EXTRA="$EXTRA -PXOOLO_KEYSTORE=xoolo.jks -PXOOLO_KEYSTORE_PASSWORD=$KSP -PXOOLO_KEY_ALIAS=xoolo -PXOOLO_KEY_PASSWORD=$KSP"; fi
+          gradle --no-daemon --stacktrace assembleXooloDebug $EXTRA
+
+      - name: Unit tests
+        run: gradle --no-daemon testXooloDebugUnitTest
+
+      - name: Name the APKs
+        run: |
+          cp app/build/outputs/apk/xoolo/debug/app-xoolo-debug.apk OurLittleWorld-debug.apk
+
+      # Auto-update: put each build into its own website's private storage, so each app offers it to both phones.
+      # Needs the secret APP_PUBLISH_KEY (the same value as the env var on BOTH Vercel projects) and the permanent key above.
+      - name: Publish updates to the apps
+        continue-on-error: true
+        env:
+          PUB: ${{ secrets.APP_PUBLISH_KEY }}
+          BASE: ${{ vars.XOOLO_BASE_URL }}
+          BASE2: ${{ vars.APPKENA_BASE_URL }}
+        run: |
+          if [ -z "$PUB" ] || [ ! -f app/xoolo.jks ]; then echo "Auto-update: skipped (run setup-updates.sh once)"; exit 0; fi
+          CODE=$((1000 + GITHUB_RUN_NUMBER)); NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          publish() {
+            local API="$1/api" APK="$2"
+            SIZE=$(stat -c %s "$APK"); SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+            BODY="{\"code\":$CODE,\"name\":\"$NAME\",\"size\":$SIZE,\"sha256\":\"$SHA\"}"
+            PUT=$(curl -fsS -X POST "$API/appbuild/start" -H "authorization: Bearer $PUB" -H 'content-type: application/json' -d "$BODY" | jq -r .put); [ -n "$PUT" ] && [ "$PUT" != null ] || { echo "::warning::$APK: the website at $1 isn't ready for auto-update (deploy its newest version and add APP_PUBLISH_KEY)"; return 0; }
+            curl -fsS -X PUT --upload-file "$APK" "$PUT" -o /dev/null && curl -fsS -X POST "$API/appbuild/done" -H "authorization: Bearer $PUB" -H 'content-type: application/json' -d "$BODY" && echo " Auto-update: $APK $NAME ($CODE) published to $1"
+          }
+          publish "${BASE:-https://xoolo-arcade.vercel.app}" OurLittleWorld-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OurLittleWorld-debug-apk
+          path: |
+            OurLittleWorld-debug.apk
+          retention-days: 30
+
+      - name: Remove Firebase file and key
+        if: always()
+        run: rm -f app/google-services.json app/xoolo.jks
